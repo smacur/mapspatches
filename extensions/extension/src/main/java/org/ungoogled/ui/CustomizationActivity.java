@@ -35,7 +35,7 @@ public final class CustomizationActivity extends Activity {
      * Misc Features); or a page with its own account sheet row (Power Saving Options, Waze & external data source).
      */
     static final String EXTRA_PAGE = "org.ungoogled.ui.page";
-    static final String PAGE_POWER = "power", PAGE_WAZE = "waze", PAGE_UI = "ui", PAGE_HIDE = "hide", PAGE_MISC = "misc";
+    static final String PAGE_POWER = "power", PAGE_WAZE = "waze", PAGE_UI = "ui", PAGE_HIDE = "hide", PAGE_MISC = "misc", PAGE_CAR = "car";
 
     private static String title(String page) {
         if (PAGE_POWER.equals(page)) return "Power Saving Options";
@@ -43,6 +43,7 @@ public final class CustomizationActivity extends Activity {
         if (PAGE_UI.equals(page)) return "UI";
         if (PAGE_HIDE.equals(page)) return "Hide Telemetry";
         if (PAGE_MISC.equals(page)) return "Misc Features";
+        if (PAGE_CAR.equals(page)) return "Android Auto";
         return "Customization";
     }
     private boolean dark, black;
@@ -122,6 +123,7 @@ public final class CustomizationActivity extends Activity {
         else if (PAGE_UI.equals(page)) buildUiPage(body);
         else if (PAGE_HIDE.equals(page)) buildHidePage(body);
         else if (PAGE_MISC.equals(page)) buildMiscPage(body);
+        else if (PAGE_CAR.equals(page)) buildCarPage(body);
         else buildMainPage(body);
 
         ScrollView sv = new ScrollView(this);
@@ -148,6 +150,10 @@ public final class CustomizationActivity extends Activity {
                 Shapes.locationSourcePatched(), "Location source",
                 Shapes.proxyPatched(), "Proxy",
                 Shapes.playingMediaPatched(), "Follow playing media"));
+        section(body, PAGE_CAR, names(
+                Shapes.carOptionsPatched(), "Satellite view",
+                Shapes.carOptionsPatched(), "Satellite on startup",
+                Shapes.carOptionsPatched(), "Keep navatar"));
     }
 
     /** A section's row: its title, what it holds, and its page when tapped. Left out when it holds nothing. */
@@ -312,6 +318,26 @@ public final class CustomizationActivity extends Activity {
             if (declared) mediaRow.setOnClickListener(v -> openNotificationAccess());
             body.addView(mediaRow);
         }
+    }
+
+    /** Android Auto: car-side options read live without repatching. */
+    private void buildCarPage(LinearLayout body) {
+        if (!Shapes.carOptionsPatched()) return;
+
+        Switch sat = new Switch(this);
+        sat.setChecked(Shapes.carSatelliteEnabled(this));
+        body.addView(toggleRow("Satellite view in the car", "Enables satellite imagery on Android Auto", sat));
+        sat.setOnCheckedChangeListener((CompoundButton b, boolean on) -> Shapes.setCarSatelliteEnabled(this, on));
+
+        Switch startup = new Switch(this);
+        startup.setChecked(Shapes.satelliteStartupEnabled(this));
+        body.addView(toggleRow("Satellite view on startup", "Restores satellite view when starting Maps", startup));
+        startup.setOnCheckedChangeListener((CompoundButton b, boolean on) -> Shapes.setSatelliteStartupEnabled(this, on));
+
+        Switch navatar = new Switch(this);
+        navatar.setChecked(Shapes.navatarKeepEnabled(this));
+        body.addView(toggleRow("Keep navatar on car screens", "Keeps your vehicle icon visible on Android Auto", navatar));
+        navatar.setOnCheckedChangeListener((CompoundButton b, boolean on) -> Shapes.setNavatarKeepEnabled(this, on));
     }
 
     /** Waze & external data source, opened from its own account sheet row: the speeding chime, speed cameras and Waze's alerts. */

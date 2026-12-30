@@ -91,6 +91,7 @@ public final class Shapes {
     public static boolean flockAvoidPatched() { return false; }
     public static boolean wazeAlertsPatched() { return false; }
     public static boolean playingMediaPatched() { return false; }
+    public static boolean carOptionsPatched() { return false; }
     /** Offline saved places, saving to the phone (not microG Maps', which saves to the account). */
     public static boolean localSavedPatched() { return false; }
     /** Add microG support: microG Maps, which signs in through microG. */
@@ -120,6 +121,9 @@ public final class Shapes {
     /** Off by default, unlike the others: it costs battery. */
     public static volatile boolean HIGH_REFRESH = false;
     public static volatile boolean BETTER_OFFLINE = betterOfflinePatched();
+    public static volatile boolean CAR_SATELLITE = carOptionsPatched();
+    public static volatile boolean SATELLITE_STARTUP = carOptionsPatched();
+    public static volatile boolean NAVATAR_KEEP = carOptionsPatched();
     /** When the speeding chime sounds, one of SpeedAlerts' choices. */
     public static volatile int SPEEDING_CHIME = speedingChimePatched() ? SpeedAlerts.RED : SpeedAlerts.OFF;
 
@@ -200,6 +204,9 @@ public final class Shapes {
             if (microgPatched()) MicroG.processStart(c);
             refreshPlayLocation(c);
             applyProxy(c);
+            CAR_SATELLITE = carSatelliteEnabled(c);
+            SATELLITE_STARTUP = satelliteStartupEnabled(c);
+            NAVATAR_KEEP = navatarKeepEnabled(c);
         } catch (Throwable ignored) {}
     }
 
@@ -303,6 +310,40 @@ public final class Shapes {
     public static void setBetterOfflineEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean(KEY_BETTER_OFFLINE, on).commit();
         BETTER_OFFLINE = on && betterOfflinePatched();
+    }
+
+    // ---- Android Auto options ------------------------------------------------
+    // Read live by Maps' satellite settings fallbacks and navatar guard, so no restart.
+
+    public static final String KEY_CAR_SATELLITE = "car_satellite";
+    public static final String KEY_SATELLITE_STARTUP = "satellite_startup";
+    public static final String KEY_NAVATAR_KEEP = "navatar_keep";
+
+    public static boolean carSatelliteEnabled(Context c) {
+        return carOptionsPatched() && prefs(c).getBoolean(KEY_CAR_SATELLITE, true);
+    }
+
+    public static void setCarSatelliteEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_CAR_SATELLITE, on).commit();
+        CAR_SATELLITE = on && carOptionsPatched();
+    }
+
+    public static boolean satelliteStartupEnabled(Context c) {
+        return carOptionsPatched() && prefs(c).getBoolean(KEY_SATELLITE_STARTUP, true);
+    }
+
+    public static void setSatelliteStartupEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_SATELLITE_STARTUP, on).commit();
+        SATELLITE_STARTUP = on && carOptionsPatched();
+    }
+
+    public static boolean navatarKeepEnabled(Context c) {
+        return carOptionsPatched() && prefs(c).getBoolean(KEY_NAVATAR_KEEP, true);
+    }
+
+    public static void setNavatarKeepEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_NAVATAR_KEEP, on).commit();
+        NAVATAR_KEEP = on && carOptionsPatched();
     }
 
     // ---- Location source -----------------------------------------------------
@@ -706,6 +747,9 @@ public final class Shapes {
             if (microgPatched()) MicroG.track(base);
             SavedPlaces.track(base);
             BETTER_OFFLINE = betterOfflineEnabled(base);
+            CAR_SATELLITE = carSatelliteEnabled(base);
+            SATELLITE_STARTUP = satelliteStartupEnabled(base);
+            NAVATAR_KEEP = navatarKeepEnabled(base);
             NAV_ZOOM_BUTTONS = navZoomEnabled(base);
             refreshPlayLocation(base);
             applyProxy(base);
