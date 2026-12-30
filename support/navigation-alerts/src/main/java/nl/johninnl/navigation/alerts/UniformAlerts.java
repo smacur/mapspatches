@@ -14,12 +14,12 @@ import java.util.Map;
  * announced at the same moments. A provider announcement right after ours is not repeated.
  *
  * <p>Receiver side ({@link WarningScheduler}): the spoken text is our own phrase for the alert type, in the
- * receiving app's language (English, Dutch, German, French, Spanish, Italian or Portuguese, else English),
+ * receiving app's language (English, Dutch, German, French, Spanish, Italian, Portuguese or Polish, else English),
  * and the alert sound is the Flitsmeister sound for that type, read from the installed Flitsmeister app.
  */
 public final class UniformAlerts {
     private UniformAlerts() {}
-    public static final String[] LANGUAGES = {"en", "nl", "de", "fr", "es", "it", "pt"};
+    public static final String[] LANGUAGES = {"en", "nl", "de", "fr", "es", "it", "pt", "pl"};
     /** A provider repeat later than this is a real repeat; earlier it duplicates our announcement. */
     static final long SAME_ANNOUNCEMENT_MS = 60_000;
     /** One report split into several (Waze lane closures, grouped reports): one announcement per type. */
@@ -37,68 +37,78 @@ public final class UniformAlerts {
 
     /**
      * Flitsmeister's own spoken wording (English, Dutch, German, French and Spanish string resources of
-     * Flitsmeister 15.1.1; "Caution, %s" plus its alert name). Flitsmeister ships no Italian or Portuguese
-     * alert text, so those two are translated here in the same style. Flitsmeister speaks no distance.
+     * Flitsmeister 15.1.1; "Caution, %s" plus its alert name). Flitsmeister ships no Italian, Portuguese
+     * or Polish alert text, so those are translated here in the same style. Flitsmeister speaks no distance.
      */
     private static final Map<String, String[]> PHRASES = new LinkedHashMap<>();
-    private static void phrase(String key, String en, String nl, String de, String fr, String es, String it, String pt) {
-        PHRASES.put(key, new String[]{en, nl, de, fr, es, it, pt});
+    private static void phrase(String key, String en, String nl, String de, String fr, String es, String it, String pt, String pl) {
+        PHRASES.put(key, new String[]{en, nl, de, fr, es, it, pt, pl});
     }
     static {
-        phrase("camera", "Speed cam", "Flitspaal", "Fester Blitzer", "Radar fixe", "Radar fijo", "Autovelox fisso", "Radar fixo");
+        phrase("camera", "Speed cam", "Flitspaal", "Fester Blitzer", "Radar fixe", "Radar fijo", "Autovelox fisso", "Radar fixo",
+                "Fotoradar");
         phrase("mobile_check", "Caution, speed trap", "Let op, flitser", "Achtung, Blitzer", "Attention, radar", "Atención, radar",
-                "Attenzione, autovelox", "Atenção, radar");
+                "Attenzione, autovelox", "Atenção, radar", "Uwaga, mobilny fotoradar");
         phrase("police", "Caution, police control", "Let op, controle", "Achtung, Kontrolle", "Attention, contrôle de police",
-                "Atención, control", "Attenzione, controllo di polizia", "Atenção, operação stop");
+                "Atención, control", "Attenzione, controllo di polizia", "Atenção, operação stop", "Uwaga, kontrola policyjna");
         phrase("hotspot", "Speed trap hotspot", "Populaire flitslocatie", "Beliebter Blitzerstandort", "Localisation de radar populaire",
-                "Lugar frecuentado por radares móviles", "Luogo frequente di autovelox", "Local frequente de radares");
+                "Lugar frecuentado por radares móviles", "Luogo frequente di autovelox", "Local frequente de radares",
+                "Częste miejsce kontroli prędkości");
         phrase("traffic_camera", "You are approaching a traffic camera", "Je nadert een verkeerscamera", "Sie nähern sich einer Verkehrskamera",
                 "Vous vous approchez d'une caméra de circulation", "Te acercas a una cámara de tráfico",
-                "Ti stai avvicinando a una telecamera del traffico", "Está a aproximar-se de uma câmara de trânsito");
+                "Ti stai avvicinando a una telecamera del traffico", "Está a aproximar-se de uma câmara de trânsito",
+                "Zbliżasz się do kamery drogowej");
         phrase("average_ahead", "Caution, average speed check", "Let op, trajectcontrole", "Achtung, Streckenkontrolle",
                 "Attention, contrôle de trajet", "Atención, control de velocidad de tramo", "Attenzione, Tutor",
-                "Atenção, controlo de velocidade média");
+                "Atenção, controlo de velocidade média", "Uwaga, odcinkowy pomiar prędkości");
         phrase("average_start", "Average speed check", "Trajectcontrole", "Streckenkontrolle", "Contrôle de trajet",
-                "Control de velocidad de tramo", "Tutor", "Controlo de velocidade média");
+                "Control de velocidad de tramo", "Tutor", "Controlo de velocidade média", "Odcinkowy pomiar prędkości");
         phrase("average_exceeded", "You're driving too fast", "Je rijdt te hard!", "Du fährst zu schnell!", "Vous roulez trop vite !",
-                "¡Vas demasiado rápido!", "Stai andando troppo veloce!", "Está a conduzir depressa demais!");
+                "¡Vas demasiado rápido!", "Stai andando troppo veloce!", "Está a conduzir depressa demais!", "Jedziesz za szybko!");
         phrase("jam", "Caution, traffic jam", "Let op, file", "Achtung, Stau", "Attention, embouteillage", "Atención, atasco",
-                "Attenzione, coda", "Atenção, trânsito parado");
+                "Attenzione, coda", "Atenção, trânsito parado", "Uwaga, korek");
         phrase("roadworks", "Caution, road works", "Let op, werkzaamheden", "Achtung, Baustelle", "Attention, travaux", "Atención, obras",
-                "Attenzione, lavori in corso", "Atenção, obras");
+                "Attenzione, lavori in corso", "Atenção, obras", "Uwaga, roboty drogowe");
         phrase("road_closed", "Caution, road closed", "Let op, weg afgesloten", "Achtung, Straße gesperrt", "Attention, route fermée",
-                "Atención, carretera cortada", "Attenzione, strada chiusa", "Atenção, estrada cortada");
+                "Atención, carretera cortada", "Attenzione, strada chiusa", "Atenção, estrada cortada", "Uwaga, droga zamknięta");
         phrase("accident", "Caution, accident", "Let op, ongeval", "Achtung, Unfall", "Attention, accident", "Atención, accidente",
-                "Attenzione, incidente", "Atenção, acidente");
+                "Attenzione, incidente", "Atenção, acidente", "Uwaga, wypadek");
         phrase("stopped_vehicle", "Caution, stationary vehicle", "Let op, stilstaand voertuig", "Achtung, liegengebliebenes Fahrzeug",
-                "Attention, véhicule à l'arrêt", "Atención, vehículo detenido", "Attenzione, veicolo fermo", "Atenção, veículo parado");
+                "Attention, véhicule à l'arrêt", "Atención, vehículo detenido", "Attenzione, veicolo fermo", "Atenção, veículo parado",
+                "Uwaga, zatrzymany pojazd");
         phrase("hazard", "Caution, incident", "Let op, incident", "Achtung, Ereignis", "Attention, incident", "Atención, incidente",
-                "Attenzione, pericolo", "Atenção, perigo");
+                "Attenzione, pericolo", "Atenção, perigo", "Uwaga, zagrożenie");
         phrase("poor_road", "Caution, poor road conditions", "Let op, slecht wegdek", "Achtung, schlechter Straßenbelag",
                 "Attention, chaussée en mauvais état", "Atención, carretera en mal estado", "Attenzione, strada dissestata",
-                "Atenção, piso em mau estado");
+                "Atenção, piso em mau estado", "Uwaga, zły stan nawierzchni");
         phrase("slippery", "Caution, slippery road", "Let op, slipgevaar", "Achtung, Rutschgefahr", "Attention, chaussée glissante",
-                "Atención, riesgo de deslizamiento", "Attenzione, strada scivolosa", "Atenção, piso escorregadio");
+                "Atención, riesgo de deslizamiento", "Attenzione, strada scivolosa", "Atenção, piso escorregadio",
+                "Uwaga, śliska nawierzchnia");
         phrase("emergency", "Caution, emergency vehicle", "Let op, hulpvoertuig", "Achtung, Einsatzfahrzeug", "Attention, véhicule d'urgence",
-                "Atención, vehículo de emergencia", "Attenzione, veicolo di soccorso", "Atenção, veículo de emergência");
+                "Atención, vehículo de emergencia", "Attenzione, veicolo di soccorso", "Atenção, veículo de emergência",
+                "Uwaga, pojazd uprzywilejowany");
         phrase("wrong_way", "Wrong-way driver nearby! Keep right!", "Spookrijder in de buurt! Blijf rechts rijden!",
                 "Geisterfahrer in der Nähe! Fahre weiter auf der rechten Seite!", "Conducteur fantôme à proximité! Restez sur la droite!",
                 "¡Hay un conductor suicida cerca! ¡Manténte pegado a la derecha!", "Veicolo contromano nelle vicinanze! Tieni la destra!",
-                "Condutor em contramão nas proximidades! Mantenha-se à direita!");
+                "Condutor em contramão nas proximidades! Mantenha-se à direita!",
+                "Kierowca jadący pod prąd w pobliżu! Trzymaj się prawej strony!");
         phrase("level_crossing", "You are approaching a dangerous level crossing", "Je nadert een onoverzichtelijke spoorwegovergang",
                 "Du näherst dich einem unübersichtlichen Bahnübergang.", "Vous vous approchez d'un passage à niveau où la visibilité est insuffisante",
                 "Te estás acercando a un paso a nivel con poca visibilidad", "Ti stai avvicinando a un passaggio a livello con scarsa visibilità",
-                "Está a aproximar-se de uma passagem de nível com pouca visibilidade");
+                "Está a aproximar-se de uma passagem de nível com pouca visibilidade",
+                "Zbliżasz się do niebezpiecznego przejazdu kolejowego");
         phrase("animals", "Caution, animal on the road", "Let op, dier op de weg", "Achtung, Tier auf der Straße", "Attention, animal sur la route",
-                "Atención, animal en la carretera", "Attenzione, animale sulla strada", "Atenção, animal na estrada");
+                "Atención, animal en la carretera", "Attenzione, animale sulla strada", "Atenção, animal na estrada",
+                "Uwaga, zwierzę na drodze");
         phrase("bridge", "Caution, bridge open", "Let op, brug open", "Achtung, Brücke geöffnet", "Attention, pont ouvert", "Atención, puente abierto",
-                "Attenzione, ponte aperto", "Atenção, ponte aberta");
+                "Attenzione, ponte aperto", "Atenção, ponte aberta", "Uwaga, otwarty most");
         phrase("lane_closed", "Caution, lane closed", "Let op, rijstrook dicht", "Achtung, Fahrstreifen gesperrt", "Attention, voie fermée",
-                "Atención, carril cerrado", "Attenzione, corsia chiusa", "Atenção, faixa fechada");
+                "Atención, carril cerrado", "Attenzione, corsia chiusa", "Atenção, faixa fechada", "Uwaga, pas ruchu zamknięty");
     }
     /** Flitsmeister speaks no maximum-speed text; this notice keeps a short one. */
     private static final String[] LIMIT = {"Speed limit %d", "Maximumsnelheid %d", "Höchstgeschwindigkeit %d",
-            "Vitesse limitée à %d", "Límite de velocidad %d", "Limite di velocità %d", "Limite de velocidade %d"};
+            "Vitesse limitée à %d", "Límite de velocidad %d", "Limite di velocità %d", "Limite de velocidade %d",
+            "Ograniczenie prędkości %d"};
 
     static int index(String language) {
         String code = language == null ? "" : language.toLowerCase(Locale.ROOT);
