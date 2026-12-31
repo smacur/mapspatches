@@ -1,5 +1,6 @@
 package org.ungoogled.patches.maps.ui.car
 
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
@@ -8,10 +9,12 @@ import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.StringReference
@@ -26,8 +29,8 @@ import org.ungoogled.patches.shared.Constants.COMPATIBILITY_MAPS
  *
  * Every switch is a `Shapes` boolean that `Shapes.wrap` refreshes from preferences at each Activity
  * attach, the same rail `HIDE_ADS` uses. The patch resolves the preference key fields dynamically
- * from `<clinit>` by their string names (`car_satellite`, `satellite_on_at_startup`) so it works
- * across both Maps 26.44 and 26.47 obfuscation mappings.
+ * from `<clinit>` by their string names (`car_satellite`, `satellite_on_at_startup`) and traces
+ * hoisted default `false` registers so it works across both Maps 26.44 and 26.47.
  */
 @Suppress("unused")
 val androidAutoOptionsPatch = bytecodePatch(
@@ -45,6 +48,28 @@ val androidAutoOptionsPatch = bytecodePatch(
 
     execute {
         markPatched("carOptionsPatched")
+
+        data class SwitchSite(
+            val callIdx: Int,
+            val boolIdx: Int,
+            val boolReg: Int,
+            val directReplace: Boolean,
+        )
+
+        fun zeroInsn(reg: Int): String =
+            if (reg <= 15) "const/4 v$reg, 0x0" else "const/16 v$reg, 0x0"
+
+        fun isReturnOrThrow(op: Opcode): Boolean =
+            op == Opcode.RETURN ||
+                op == Opcode.RETURN_VOID ||
+                op == Opcode.RETURN_OBJECT ||
+                op == Opcode.RETURN_WIDE ||
+                op == Opcode.THROW
+
+        fun isBranch(op: Opcode): Boolean {
+            val n = op.name
+            return n.startsWith("IF_") || n.startsWith("GOTO") || n.endsWith("_SWITCH")
+        }
 
         /**
          * Find static fields initialized in `<clinit>` right after a `const-string` matching
@@ -77,19 +102,89 @@ val androidAutoOptionsPatch = bytecodePatch(
             return found
         }
 
-        fun isControlBoundary(op: Opcode): Boolean {
-            val n = op.name
-            return n.startsWith("INVOKE") ||
-                n.startsWith("IF_") ||
-                n.startsWith("GOTO") ||
-                n.startsWith("RETURN") ||
-                n == "THROW" ||
-                n.endsWith("_SWITCH")
+        fun traceFlag(code: List<Instruction>, callIdx: Int, startReg: Int, targets: Set<Pair<String, String>>): Int {
+            var curReg = startReg
+            val minIdx = maxOf(0, callIdx - 24)
+            for (j in callIdx - 1 downTo minIdx) {
+                val insn = code[j]
+                val op = insn.opcode
+                if (isReturnOrThrow(op)) break
+                if (op.setsRegister() && insn is OneRegisterInstruction && insn.registerA == curReg) {
+                    if (op == Opcode.SGET_OBJECT && insn is ReferenceInstruction) {
+                        val ref = insn.reference as? FieldReference
+                        if (ref != null && (ref.definingClass to ref.name) in targets) {
+                            return j
+                        }
+                        return -1
+                    }
+                    if ((op == Opcode.MOVE_OBJECT || op == Opcode.MOVE_OBJECT_FROM16 || op == Opcode.MOVE_OBJECT_16) &&
+                        insn is TwoRegisterInstruction
+                    ) {
+                        curReg = insn.registerB
+                        continue
+                    }
+                    return -1
+                }
+            }
+            return -1
+        }
+
+        fun traceZeroBool(code: List<Instruction>, callIdx: Int, startReg: Int): Int {
+            var curReg = startReg
+            val minIdx = maxOf(0, callIdx - 48)
+            for (j in callIdx - 1 downTo minIdx) {
+                val insn = code[j]
+                val op = insn.opcode
+                if (isReturnOrThrow(op)) break
+                if (op.setsRegister() && insn is OneRegisterInstruction && insn.registerA == curReg) {
+                    if ((op == Opcode.CONST_4 || op == Opcode.CONST_16 || op == Opcode.CONST) &&
+                        insn is NarrowLiteralInstruction &&
+                        insn.narrowLiteral == 0
+                    ) {
+                        return j
+                    }
+                    if ((op == Opcode.MOVE || op == Opcode.MOVE_FROM16 || op == Opcode.MOVE_16) &&
+                        insn is TwoRegisterInstruction
+                    ) {
+                        curReg = insn.registerB
+                        continue
+                    }
+                    return -1
+                }
+            }
+            return -1
+        }
+
+        fun describeFieldUses(targets: Set<Pair<String, String>>): String {
+            val snippets = mutableListOf<String>()
+            classDefForEach { classDef ->
+                if (snippets.size >= 4 || classDef.type.startsWith("Lorg/ungoogled/")) return@classDefForEach
+                for (method in classDef.methods) {
+                    if (snippets.size >= 4) break
+                    val code = method.implementation?.instructions?.toList() ?: continue
+                    for (i in code.indices) {
+                        val insn = code[i]
+                        if (insn.opcode != Opcode.SGET_OBJECT || insn !is ReferenceInstruction) continue
+                        val ref = insn.reference as? FieldReference ?: continue
+                        if ((ref.definingClass to ref.name) !in targets) continue
+                        val from = maxOf(0, i - 2)
+                        val to = minOf(code.size, i + 6)
+                        val window = (from until to).joinToString("; ") { k ->
+                            val x = code[k]
+                            val r = (x as? ReferenceInstruction)?.reference?.toString()?.let { " $it" } ?: ""
+                            "${x.opcode.name}$r"
+                        }
+                        snippets += "${classDef.type}->${method.name}: [$window]"
+                        if (snippets.size >= 4) break
+                    }
+                }
+            }
+            return if (snippets.isEmpty()) "none" else snippets.joinToString(" | ")
         }
 
         /**
-         * Replace the literal `false` passed as the default to Maps' boolean setting getter with a
-         * live read of the Shapes switch, at every site. Returns how many sites changed.
+         * Replace or override the literal `false` passed as the default to Maps' boolean setting
+         * getter with a live read of the Shapes switch, at every site. Returns how many sites changed.
          */
         fun readSwitchAtDefaultSites(targets: Set<Pair<String, String>>, shapesField: String): Int {
             var changed = 0
@@ -97,7 +192,7 @@ val androidAutoOptionsPatch = bytecodePatch(
                 if (classDef.type.startsWith("Lorg/ungoogled/")) return@classDefForEach
                 for (method in classDef.methods) {
                     val code = method.implementation?.instructions?.toList() ?: continue
-                    val sites = mutableListOf<Int>()
+                    val sites = mutableListOf<SwitchSite>()
                     for (callIdx in code.indices) {
                         val call = code[callIdx] as? ReferenceInstruction ?: continue
                         val op = call.opcode
@@ -108,72 +203,85 @@ val androidAutoOptionsPatch = bytecodePatch(
                         }
                         val getter = call.reference as? MethodReference ?: continue
                         if (getter.returnType != "Z") continue
-                        if (getter.parameterTypes.size != 2 || getter.parameterTypes[1].toString() != "Z") continue
+                        val params = getter.parameterTypes.map(CharSequence::toString)
+                        if (params.size !in 2..3 || params.last() != "Z") continue
 
-                        val flagReg: Int
+                        val recReg: Int
+                        val flagCandidates: List<Int>
                         val boolReg: Int
                         when (call) {
                             is FiveRegisterInstruction -> {
-                                if (call.registerCount != 3) continue
-                                flagReg = call.registerD
-                                boolReg = call.registerE
+                                if (call.registerCount != params.size + 1) continue
+                                recReg = call.registerC
+                                if (params.size == 2) {
+                                    flagCandidates = listOf(call.registerD)
+                                    boolReg = call.registerE
+                                } else {
+                                    flagCandidates = listOf(call.registerD, call.registerE)
+                                    boolReg = call.registerF
+                                }
                             }
                             is RegisterRangeInstruction -> {
-                                if (call.registerCount != 3) continue
-                                flagReg = call.startRegister + 1
-                                boolReg = call.startRegister + 2
+                                if (call.registerCount != params.size + 1) continue
+                                recReg = call.startRegister
+                                if (params.size == 2) {
+                                    flagCandidates = listOf(call.startRegister + 1)
+                                    boolReg = call.startRegister + 2
+                                } else {
+                                    flagCandidates = listOf(call.startRegister + 1, call.startRegister + 2)
+                                    boolReg = call.startRegister + 3
+                                }
                             }
                             else -> continue
                         }
 
-                        var flagMatched = false
-                        var boolIdx = -1
-                        val start = maxOf(0, callIdx - 6)
-                        for (j in callIdx - 1 downTo start) {
-                            val prev = code[j]
-                            val prevOp = prev.opcode
-                            if (isControlBoundary(prevOp)) break
-                            if (prevOp.setsRegister() && prev is OneRegisterInstruction) {
-                                val reg = prev.registerA
-                                if (!flagMatched && reg == flagReg) {
-                                    if (prevOp == Opcode.SGET_OBJECT && prev is ReferenceInstruction) {
-                                        val ref = prev.reference as? FieldReference
-                                        if (ref != null && (ref.definingClass to ref.name) in targets) {
-                                            flagMatched = true
-                                        } else {
-                                            break
-                                        }
-                                    } else {
-                                        break
-                                    }
-                                }
-                                if (boolIdx < 0 && reg == boolReg) {
-                                    if (prevOp == Opcode.CONST_4 &&
-                                        (prev as NarrowLiteralInstruction).narrowLiteral == 0 &&
-                                        callIdx - j <= 4
-                                    ) {
-                                        boolIdx = j
-                                    } else {
-                                        break
-                                    }
-                                }
-                            }
-                            if (flagMatched && boolIdx >= 0) break
-                        }
-                        if (flagMatched && boolIdx >= 0) {
-                            sites += boolIdx
-                        }
+                        if (boolReg == recReg) continue
+                        val matchedFlagReg = flagCandidates.firstOrNull { candidate ->
+                            candidate != boolReg && traceFlag(code, callIdx, candidate, targets) >= 0
+                        } ?: continue
+
+                        val boolIdx = traceZeroBool(code, callIdx, boolReg)
+                        if (boolIdx < 0) continue
+
+                        val direct = callIdx - boolIdx <= 2 &&
+                            (code[boolIdx] as? OneRegisterInstruction)?.registerA == boolReg &&
+                            (boolIdx + 1 until callIdx).none { isBranch(code[it].opcode) }
+                        sites += SwitchSite(callIdx, boolIdx, boolReg, direct)
                     }
                     if (sites.isEmpty()) continue
 
+                    val sharedBoolIndices = sites.groupingBy { it.boolIdx }.eachCount()
                     val mutable = mutableClassDefBy(classDef.type).methods.single {
                         it.name == method.name &&
                             it.returnType == method.returnType &&
                             it.parameterTypes.map(CharSequence::toString) == method.parameterTypes.map(CharSequence::toString)
                     }
-                    for (index in sites.distinct().sortedDescending()) {
-                        val register = (code[index] as OneRegisterInstruction).registerA
-                        mutable.replaceInstruction(index, "sget-boolean v$register, $SHAPES->$shapesField:Z")
+
+                    for (site in sites.sortedByDescending { it.callIdx }) {
+                        val useDirect = site.directReplace && (sharedBoolIndices[site.boolIdx] ?: 0) == 1
+                        val nextInsn = code.getOrNull(site.callIdx + 1)
+                        val hasMoveResult = nextInsn?.opcode == Opcode.MOVE_RESULT
+                        val moveResultOverwritesBool = hasMoveResult &&
+                            (nextInsn as? OneRegisterInstruction)?.registerA == site.boolReg
+
+                        if (!moveResultOverwritesBool) {
+                            val restoreIdx = if (hasMoveResult) site.callIdx + 2 else site.callIdx + 1
+                            if (restoreIdx < code.size) {
+                                mutable.addInstructions(restoreIdx, zeroInsn(site.boolReg))
+                            }
+                        }
+
+                        if (useDirect) {
+                            mutable.replaceInstruction(
+                                site.boolIdx,
+                                "sget-boolean v${site.boolReg}, $SHAPES->$shapesField:Z",
+                            )
+                        } else {
+                            mutable.addInstructions(
+                                site.callIdx,
+                                "sget-boolean v${site.boolReg}, $SHAPES->$shapesField:Z",
+                            )
+                        }
                         changed++
                     }
                 }
@@ -184,13 +292,15 @@ val androidAutoOptionsPatch = bytecodePatch(
         val satelliteFields = findSettingFields("car_satellite", "Lbace;" to "fW")
         val satellite = readSwitchAtDefaultSites(satelliteFields, "CAR_SATELLITE")
         if (satellite == 0) {
-            throw PatchException("car satellite setting has no read site any more (candidates=$satelliteFields)")
+            val uses = describeFieldUses(satelliteFields)
+            throw PatchException("car satellite setting has no read site any more (candidates=$satelliteFields, uses=$uses)")
         }
 
         val startupFields = findSettingFields("satellite_on_at_startup", "Lbace;" to "N")
         val startup = readSwitchAtDefaultSites(startupFields, "SATELLITE_STARTUP")
         if (startup == 0) {
-            throw PatchException("satellite-on-startup setting has no read site any more (candidates=$startupFields)")
+            val uses = describeFieldUses(startupFields)
+            throw PatchException("satellite-on-startup setting has no read site any more (candidates=$startupFields, uses=$uses)")
         }
         println("Android Auto options: runtime switches at $satellite car-satellite ($satelliteFields) and $startup startup ($startupFields) sites")
 
