@@ -1,4 +1,4 @@
- package org.ungoogled.patches.maps.ui.car
+package org.ungoogled.patches.maps.ui.car
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
@@ -7,11 +7,14 @@ import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import org.ungoogled.patches.maps.ui.SHAPES
 import org.ungoogled.patches.maps.ui.markPatched
 import org.ungoogled.patches.maps.ui.sharedExtensionPatch
@@ -22,17 +25,9 @@ import org.ungoogled.patches.shared.Constants.COMPATIBILITY_MAPS
  * extension's Customization screen and read **at runtime**.
  *
  * Every switch is a `Shapes` boolean that `Shapes.wrap` refreshes from preferences at each Activity
- * attach, the same rail `HIDE_ADS` uses. The patch installs a read where the value is consumed:
- *
- * - satellite switches: Maps' own settings getter is `settings.V(bace.<flag>, false)`. Replacing the
- *   literal `false` with `sget-boolean vX, Shapes->CAR_SATELLITE:Z` keeps it a fallback, so a value
- *   the user set in Maps still wins, and no restart is needed to change it.
- * - navatar: the controller's private guard decides whether a car screen may see the avatar. A runtime
- *   test in front of it keeps Google's behaviour when the switch is off.
- *
- * These are convenience switches, not new capabilities: satellite imagery still needs the server
- * tiles the app already requests, navatars still need the model assets Maps fetched for the account,
- * and none of this touches Maps' entitlement checks.
+ * attach, the same rail `HIDE_ADS` uses. The patch resolves the preference key fields dynamically
+ * from `<clinit>` by their string names (`car_satellite`, `satellite_on_at_startup`) so it works
+ * across both Maps 26.44 and 26.47 obfuscation mappings.
  */
 @Suppress("unused")
 val androidAutoOptionsPatch = bytecodePatch(
@@ -52,33 +47,122 @@ val androidAutoOptionsPatch = bytecodePatch(
         markPatched("carOptionsPatched")
 
         /**
-         * Replace the literal `false` of `settings.V(bace.<field>, false)` with a read of the Shapes
-         * switch, at every site. Returns how many sites changed.
+         * Find static fields initialized in `<clinit>` right after a `const-string` matching
+         * [keyName] (e.g. `"car_satellite"` or `"satellite_on_at_startup"`).
          */
-        fun readSwitchAtDefaultSites(field: String, shapesField: String): Int {
+        fun findSettingFields(keyName: String, fallback: Pair<String, String>): Set<Pair<String, String>> {
+            val found = linkedSetOf<Pair<String, String>>()
+            classDefForEach { classDef ->
+                if (classDef.type.startsWith("Lorg/ungoogled/")) return@classDefForEach
+                val clinit = classDef.methods.firstOrNull { it.name == "<clinit>" } ?: return@classDefForEach
+                val code = clinit.implementation?.instructions?.toList() ?: return@classDefForEach
+                for (i in code.indices) {
+                    val insn = code[i]
+                    if (insn.opcode != Opcode.CONST_STRING && insn.opcode != Opcode.CONST_STRING_JUMBO) continue
+                    val str = ((insn as? ReferenceInstruction)?.reference as? StringReference)?.string ?: continue
+                    if (str != keyName) continue
+                    val limit = minOf(code.size, i + 15)
+                    for (j in i + 1 until limit) {
+                        val next = code[j]
+                        if (next.opcode != Opcode.SPUT_OBJECT) continue
+                        val field = (next as? ReferenceInstruction)?.reference as? FieldReference ?: continue
+                        if (field.definingClass == classDef.type) {
+                            found += field.definingClass to field.name
+                            break
+                        }
+                    }
+                }
+            }
+            if (found.isEmpty()) found += fallback
+            return found
+        }
+
+        fun isControlBoundary(op: Opcode): Boolean {
+            val n = op.name
+            return n.startsWith("INVOKE") ||
+                n.startsWith("IF_") ||
+                n.startsWith("GOTO") ||
+                n.startsWith("RETURN") ||
+                n == "THROW" ||
+                n.endsWith("_SWITCH")
+        }
+
+        /**
+         * Replace the literal `false` passed as the default to Maps' boolean setting getter with a
+         * live read of the Shapes switch, at every site. Returns how many sites changed.
+         */
+        fun readSwitchAtDefaultSites(targets: Set<Pair<String, String>>, shapesField: String): Int {
             var changed = 0
             classDefForEach { classDef ->
                 if (classDef.type.startsWith("Lorg/ungoogled/")) return@classDefForEach
                 for (method in classDef.methods) {
                     val code = method.implementation?.instructions?.toList() ?: continue
                     val sites = mutableListOf<Int>()
-                    for (i in 1 until code.size - 1) {
-                        val read = code[i - 1] as? ReferenceInstruction ?: continue
-                        if (read.opcode != Opcode.SGET_OBJECT) continue
-                        val flag = read.reference as? FieldReference ?: continue
-                        if (flag.definingClass != "Lbace;" || flag.name != field) continue
-
-                        val literal = code[i]
-                        if (literal.opcode != Opcode.CONST_4) continue
-                        if ((literal as NarrowLiteralInstruction).narrowLiteral != 0) continue
-
-                        val call = code[i + 1] as? ReferenceInstruction ?: continue
-                        if (call.opcode != Opcode.INVOKE_INTERFACE) continue
+                    for (callIdx in code.indices) {
+                        val call = code[callIdx] as? ReferenceInstruction ?: continue
+                        val op = call.opcode
+                        if (op != Opcode.INVOKE_INTERFACE && op != Opcode.INVOKE_INTERFACE_RANGE &&
+                            op != Opcode.INVOKE_VIRTUAL && op != Opcode.INVOKE_VIRTUAL_RANGE
+                        ) {
+                            continue
+                        }
                         val getter = call.reference as? MethodReference ?: continue
-                        if (getter.definingClass != "Lbabo;" || getter.name != "V") continue
-                        if (getter.parameterTypes.map(CharSequence::toString) != listOf("Lbabv;", "Z")) continue
+                        if (getter.returnType != "Z") continue
+                        if (getter.parameterTypes.size != 2 || getter.parameterTypes[1].toString() != "Z") continue
 
-                        sites += i
+                        val flagReg: Int
+                        val boolReg: Int
+                        when (call) {
+                            is FiveRegisterInstruction -> {
+                                if (call.registerCount != 3) continue
+                                flagReg = call.registerD
+                                boolReg = call.registerE
+                            }
+                            is RegisterRangeInstruction -> {
+                                if (call.registerCount != 3) continue
+                                flagReg = call.startRegister + 1
+                                boolReg = call.startRegister + 2
+                            }
+                            else -> continue
+                        }
+
+                        var flagMatched = false
+                        var boolIdx = -1
+                        val start = maxOf(0, callIdx - 6)
+                        for (j in callIdx - 1 downTo start) {
+                            val prev = code[j]
+                            val prevOp = prev.opcode
+                            if (isControlBoundary(prevOp)) break
+                            if (prevOp.setsRegister() && prev is OneRegisterInstruction) {
+                                val reg = prev.registerA
+                                if (!flagMatched && reg == flagReg) {
+                                    if (prevOp == Opcode.SGET_OBJECT && prev is ReferenceInstruction) {
+                                        val ref = prev.reference as? FieldReference
+                                        if (ref != null && (ref.definingClass to ref.name) in targets) {
+                                            flagMatched = true
+                                        } else {
+                                            break
+                                        }
+                                    } else {
+                                        break
+                                    }
+                                }
+                                if (boolIdx < 0 && reg == boolReg) {
+                                    if (prevOp == Opcode.CONST_4 &&
+                                        (prev as NarrowLiteralInstruction).narrowLiteral == 0 &&
+                                        callIdx - j <= 4
+                                    ) {
+                                        boolIdx = j
+                                    } else {
+                                        break
+                                    }
+                                }
+                            }
+                            if (flagMatched && boolIdx >= 0) break
+                        }
+                        if (flagMatched && boolIdx >= 0) {
+                            sites += boolIdx
+                        }
                     }
                     if (sites.isEmpty()) continue
 
@@ -87,7 +171,7 @@ val androidAutoOptionsPatch = bytecodePatch(
                             it.returnType == method.returnType &&
                             it.parameterTypes.map(CharSequence::toString) == method.parameterTypes.map(CharSequence::toString)
                     }
-                    for (index in sites.asReversed()) {
+                    for (index in sites.distinct().sortedDescending()) {
                         val register = (code[index] as OneRegisterInstruction).registerA
                         mutable.replaceInstruction(index, "sget-boolean v$register, $SHAPES->$shapesField:Z")
                         changed++
@@ -97,11 +181,18 @@ val androidAutoOptionsPatch = bytecodePatch(
             return changed
         }
 
-        val satellite = readSwitchAtDefaultSites("fW", "CAR_SATELLITE") // car_satellite
-        if (satellite == 0) throw PatchException("car satellite setting has no read site any more")
-        val startup = readSwitchAtDefaultSites("N", "SATELLITE_STARTUP") // satellite_on_at_startup
-        if (startup == 0) throw PatchException("satellite-on-startup setting has no read site any more")
-        println("Android Auto options: runtime switches at $satellite car-satellite and $startup startup sites")
+        val satelliteFields = findSettingFields("car_satellite", "Lbace;" to "fW")
+        val satellite = readSwitchAtDefaultSites(satelliteFields, "CAR_SATELLITE")
+        if (satellite == 0) {
+            throw PatchException("car satellite setting has no read site any more (candidates=$satelliteFields)")
+        }
+
+        val startupFields = findSettingFields("satellite_on_at_startup", "Lbace;" to "N")
+        val startup = readSwitchAtDefaultSites(startupFields, "SATELLITE_STARTUP")
+        if (startup == 0) {
+            throw PatchException("satellite-on-startup setting has no read site any more (candidates=$startupFields)")
+        }
+        println("Android Auto options: runtime switches at $satellite car-satellite ($satelliteFields) and $startup startup ($startupFields) sites")
 
         // The navatar controller's private guard, 26.47 Lvot; / 26.44 Lvok;. The guard takes the mode,
         // so it always has a local register for the switch.
