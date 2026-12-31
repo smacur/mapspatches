@@ -3,7 +3,6 @@ package org.ungoogled.patches.maps.ui.car
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.smali.ExternalLabel
@@ -29,8 +28,8 @@ import org.ungoogled.patches.shared.Constants.COMPATIBILITY_MAPS
  *
  * Every switch is a `Shapes` boolean that `Shapes.wrap` refreshes from preferences at each Activity
  * attach, the same rail `HIDE_ADS` uses. The patch resolves the preference key fields dynamically
- * from `<clinit>` by their string names (`car_satellite`, `satellite_on_at_startup`) and traces
- * hoisted default `false` registers so it works across both Maps 26.44 and 26.47.
+ * from `<clinit>` by their string names (`car_satellite`, `satellite_on_at_startup`) and handles
+ * hoisted default `false` registers across branches so it works on both Maps 26.44 and 26.47.
  */
 @Suppress("unused")
 val androidAutoOptionsPatch = bytecodePatch(
@@ -51,25 +50,11 @@ val androidAutoOptionsPatch = bytecodePatch(
 
         data class SwitchSite(
             val callIdx: Int,
-            val boolIdx: Int,
             val boolReg: Int,
-            val directReplace: Boolean,
         )
 
         fun zeroInsn(reg: Int): String =
             if (reg <= 15) "const/4 v$reg, 0x0" else "const/16 v$reg, 0x0"
-
-        fun isReturnOrThrow(op: Opcode): Boolean =
-            op == Opcode.RETURN ||
-                op == Opcode.RETURN_VOID ||
-                op == Opcode.RETURN_OBJECT ||
-                op == Opcode.RETURN_WIDE ||
-                op == Opcode.THROW
-
-        fun isBranch(op: Opcode): Boolean {
-            val n = op.name
-            return n.startsWith("IF_") || n.startsWith("GOTO") || n.endsWith("_SWITCH")
-        }
 
         /**
          * Find static fields initialized in `<clinit>` right after a `const-string` matching
@@ -108,7 +93,6 @@ val androidAutoOptionsPatch = bytecodePatch(
             for (j in callIdx - 1 downTo minIdx) {
                 val insn = code[j]
                 val op = insn.opcode
-                if (isReturnOrThrow(op)) break
                 if (op.setsRegister() && insn is OneRegisterInstruction && insn.registerA == curReg) {
                     if (op == Opcode.SGET_OBJECT && insn is ReferenceInstruction) {
                         val ref = insn.reference as? FieldReference
@@ -129,13 +113,15 @@ val androidAutoOptionsPatch = bytecodePatch(
             return -1
         }
 
+        /**
+         * Scan backwards all the way to the start of the method (without stopping at early-exit
+         * returns in other branches) to confirm [startReg] was loaded with literal `0` (`false`).
+         */
         fun traceZeroBool(code: List<Instruction>, callIdx: Int, startReg: Int): Int {
             var curReg = startReg
-            val minIdx = maxOf(0, callIdx - 48)
-            for (j in callIdx - 1 downTo minIdx) {
+            for (j in callIdx - 1 downTo 0) {
                 val insn = code[j]
                 val op = insn.opcode
-                if (isReturnOrThrow(op)) break
                 if (op.setsRegister() && insn is OneRegisterInstruction && insn.registerA == curReg) {
                     if ((op == Opcode.CONST_4 || op == Opcode.CONST_16 || op == Opcode.CONST) &&
                         insn is NarrowLiteralInstruction &&
@@ -183,8 +169,9 @@ val androidAutoOptionsPatch = bytecodePatch(
         }
 
         /**
-         * Replace or override the literal `false` passed as the default to Maps' boolean setting
-         * getter with a live read of the Shapes switch, at every site. Returns how many sites changed.
+         * Override the literal `false` passed as the default to Maps' boolean setting getter with a
+         * live read of the Shapes switch, restoring `0` right after the call so any hoisted zero
+         * register reused by later instructions stays untouched.
          */
         fun readSwitchAtDefaultSites(targets: Set<Pair<String, String>>, shapesField: String): Int {
             var changed = 0
@@ -240,17 +227,11 @@ val androidAutoOptionsPatch = bytecodePatch(
                             candidate != boolReg && traceFlag(code, callIdx, candidate, targets) >= 0
                         } ?: continue
 
-                        val boolIdx = traceZeroBool(code, callIdx, boolReg)
-                        if (boolIdx < 0) continue
-
-                        val direct = callIdx - boolIdx <= 2 &&
-                            (code[boolIdx] as? OneRegisterInstruction)?.registerA == boolReg &&
-                            (boolIdx + 1 until callIdx).none { isBranch(code[it].opcode) }
-                        sites += SwitchSite(callIdx, boolIdx, boolReg, direct)
+                        if (traceZeroBool(code, callIdx, boolReg) < 0) continue
+                        sites += SwitchSite(callIdx, boolReg)
                     }
                     if (sites.isEmpty()) continue
 
-                    val sharedBoolIndices = sites.groupingBy { it.boolIdx }.eachCount()
                     val mutable = mutableClassDefBy(classDef.type).methods.single {
                         it.name == method.name &&
                             it.returnType == method.returnType &&
@@ -258,7 +239,6 @@ val androidAutoOptionsPatch = bytecodePatch(
                     }
 
                     for (site in sites.sortedByDescending { it.callIdx }) {
-                        val useDirect = site.directReplace && (sharedBoolIndices[site.boolIdx] ?: 0) == 1
                         val nextInsn = code.getOrNull(site.callIdx + 1)
                         val hasMoveResult = nextInsn?.opcode == Opcode.MOVE_RESULT
                         val moveResultOverwritesBool = hasMoveResult &&
@@ -271,17 +251,10 @@ val androidAutoOptionsPatch = bytecodePatch(
                             }
                         }
 
-                        if (useDirect) {
-                            mutable.replaceInstruction(
-                                site.boolIdx,
-                                "sget-boolean v${site.boolReg}, $SHAPES->$shapesField:Z",
-                            )
-                        } else {
-                            mutable.addInstructions(
-                                site.callIdx,
-                                "sget-boolean v${site.boolReg}, $SHAPES->$shapesField:Z",
-                            )
-                        }
+                        mutable.addInstructions(
+                            site.callIdx,
+                            "sget-boolean v${site.boolReg}, $SHAPES->$shapesField:Z",
+                        )
                         changed++
                     }
                 }
